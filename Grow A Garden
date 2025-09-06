@@ -1,0 +1,228 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local VirtualUser = game:GetService("VirtualUser")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+
+local LocalPlayer = Players.LocalPlayer
+local Backpack = LocalPlayer:WaitForChild("Backpack")
+local Leaderstats = LocalPlayer:WaitForChild("leaderstats")
+local Coins = Leaderstats:WaitForChild("Sheckles")
+local GameEvents = ReplicatedStorage:WaitForChild("GameEvents")
+local Farms = Workspace:WaitForChild("Farm")
+local MyFarm = Farms:FindFirstChild(LocalPlayer.Name)
+
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+local Window = Fluent:CreateWindow({
+    Title = "Kernel Hub",
+    SubTitle = "Grow A Garden",
+    TabWidth = 140,
+    Size = UDim2.fromOffset(450, 350),
+    Acrylic = true,
+    Theme = "Darker",
+    MinimizeKey = Enum.KeyCode.LeftShift
+})
+
+local Tabs = {
+    Planting = Window:AddTab({ Title = "Planting", Icon = "leaf" }),
+    Harvesting = Window:AddTab({ Title = "Harvesting", Icon = "scissors" }),
+    Selling = Window:AddTab({ Title = "Selling", Icon = "dollar-sign" }),
+    Movement = Window:AddTab({ Title = "Movement", Icon = "user" }),
+    Dashboard = Window:AddTab({ Title = "Dashboard", Icon = "bar-chart" }),
+    Settings = Window:AddTab({ Title = "Settings", Icon = "settings" }),
+}
+
+local SelectedSeed = nil
+local AutoReplant = false
+local SellThreshold = 10
+local CropsHarvested = 0
+local StartCoins = Coins.Value
+local StartTime = tick()
+local AutoFarmEnabled = false
+local AutoHarvestEnabled = false
+local Loops = {}
+
+local function startLoop(name, func, interval)
+    if Loops[name] and Loops[name].running then return end
+    Loops[name] = { running = true }
+    task.spawn(function()
+        while Loops[name].running do
+            pcall(func)
+            task.wait(interval or 0.05)
+        end
+    end)
+end
+
+local function stopLoop(name)
+    if Loops[name] then Loops[name].running = false end
+end
+
+local seedDropdown
+local function updateSeeds()
+    local seeds = {}
+    for _, v in ipairs(Backpack:GetChildren()) do
+        if v:IsA("Tool") then table.insert(seeds, v.Name) end
+    end
+    if not seedDropdown then
+        seedDropdown = Tabs.Planting:AddDropdown("SeedDropdown", {
+            Title = "Choose Seed",
+            Values = seeds,
+            Multi = false,
+            Default = seeds[1],
+        })
+        seedDropdown:OnChanged(function(Value) SelectedSeed = Value end)
+        if seeds[1] and not SelectedSeed then SelectedSeed = seeds[1] end
+    else
+        seedDropdown:SetValues(seeds)
+    end
+end
+updateSeeds()
+Backpack.ChildAdded:Connect(updateSeeds)
+Backpack.ChildRemoved:Connect(updateSeeds)
+
+Tabs.Planting:AddToggle("AutoFarm", { Title = "Auto Farm", Default = false })
+    :OnChanged(function(Value) AutoFarmEnabled = Value end)
+Tabs.Planting:AddToggle("AutoReplant", { Title = "Auto Replant", Default = false })
+    :OnChanged(function(Value) AutoReplant = Value end)
+
+local function BulkPlant()
+    if not AutoFarmEnabled then return end
+    if not SelectedSeed or not LocalPlayer.Character then return end
+    local seedsAvailable = {}
+    for _, tool in ipairs(Backpack:GetChildren()) do
+        if tool:IsA("Tool") and tool.Name == SelectedSeed then
+            table.insert(seedsAvailable, tool)
+        end
+    end
+    if #seedsAvailable == 0 then
+        if AutoReplant then updateSeeds() end
+        return
+    end
+    for _, SeedTool in ipairs(seedsAvailable) do
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+            LocalPlayer.Character.Humanoid:EquipTool(SeedTool)
+            task.wait(0.01)
+            if SeedTool.Parent == LocalPlayer.Character then
+                SeedTool:Activate()
+            end
+        end
+    end
+end
+
+-- FIXED HARVEST LOOP
+local Camera = Workspace.CurrentCamera
+local function HarvestLoop()
+    if not MyFarm then return end
+    for _, Plant in ipairs(MyFarm.Important.Plants_Physical:GetChildren()) do
+        if Plant:IsA("Model") or Plant:IsA("Part") then
+            local Prompt
+            for _, d in ipairs(Plant:GetDescendants()) do
+                if d:IsA("ProximityPrompt") and d.Enabled then
+                    Prompt = d
+                    break
+                end
+            end
+            if Prompt then
+                fireproximityprompt(Prompt)
+                CropsHarvested += 1
+                task.wait(0.05)
+            elseif Plant:IsA("BasePart") then
+                local pos = Plant.Position
+                local screenPos, onScreen = Camera:WorldToViewportPoint(pos)
+                if onScreen then
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton1(Vector2.new(screenPos.X, screenPos.Y))
+                    CropsHarvested += 1
+                    task.wait(0.05)
+                end
+            end
+        end
+    end
+end
+
+Tabs.Harvesting:AddToggle("AutoHarvest", { Title = "Auto Harvest", Default = false })
+    :OnChanged(function(Value)
+        AutoHarvestEnabled = Value
+        if Value then startLoop("Harvest", HarvestLoop, 0.1)
+        else stopLoop("Harvest") end
+    end)
+
+-- Selling
+local function SellInventory()
+    local Character = LocalPlayer.Character
+    if not Character then return end
+    local Prev = Character:GetPivot()
+    local Before = Coins.Value
+    Character:PivotTo(CFrame.new(62,4,-26))
+    repeat
+        GameEvents.Sell_Inventory:FireServer()
+        task.wait()
+    until Coins.Value ~= Before
+    Character:PivotTo(Prev)
+end
+
+local function SellLoop()
+    if #Backpack:GetChildren() >= SellThreshold then SellInventory() end
+end
+
+Tabs.Selling:AddToggle("AutoSell", { Title = "Auto Sell", Default = false })
+    :OnChanged(function(Value) if Value then startLoop("Sell", SellLoop, 0.1) else stopLoop("Sell") end end)
+Tabs.Selling:AddSlider("CropLimit", { Title = "Crop Limit", Default = 10, Min = 1, Max = 100, Rounding = 0, Callback = function(Value) SellThreshold = Value end })
+
+-- Movement
+local function WalkLoop()
+    local Humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if not Humanoid then return end
+    Humanoid:MoveTo(Vector3.new(math.random(-15,15),0.2,math.random(-15,15)))
+end
+Tabs.Movement:AddToggle("AutoWalk", { Title = "Auto Walk", Default = false })
+    :OnChanged(function(Value) if Value then startLoop("Walk", WalkLoop, 3) else stopLoop("Walk") end end)
+
+-- Dashboard
+local coinsLabel = Tabs.Dashboard:AddParagraph({ Title = "Coins", Content = "0" })
+local harvestedLabel = Tabs.Dashboard:AddParagraph({ Title = "Crops Harvested", Content = "0" })
+local runtimeLabel = Tabs.Dashboard:AddParagraph({ Title = "Runtime", Content = "0s" })
+local profitLabel = Tabs.Dashboard:AddParagraph({ Title = "Profit", Content = "0" })
+
+RunService.Heartbeat:Connect(function()
+    coinsLabel:SetContent(tostring(Coins.Value))
+    harvestedLabel:SetContent(tostring(CropsHarvested))
+    runtimeLabel:SetContent(math.floor(tick()-StartTime).."s")
+    profitLabel:SetContent("+"..tostring(Coins.Value-StartCoins))
+end)
+
+-- Settings
+Tabs.Settings:AddButton({ Title = "Rejoin", Callback = function() TeleportService:Teleport(game.PlaceId) end })
+Tabs.Settings:AddButton({
+    Title = "Server Hop",
+    Callback = function()
+        local PlaceID = game.PlaceId
+        local Servers = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/"..PlaceID.."/servers/Public?sortOrder=Asc&limit=100")).data
+        for i, server in pairs(Servers) do
+            if server.playing < server.maxPlayers and server.id ~= game.JobId then
+                TeleportService:TeleportToPlaceInstance(PlaceID, server.id, LocalPlayer)
+                break
+            end
+        end
+    end
+})
+Tabs.Settings:AddButton({ Title = "Teleport to Farm", Callback = function()
+    if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and MyFarm then
+        LocalPlayer.Character.HumanoidRootPart.CFrame = MyFarm.Important.Center_Point.CFrame + Vector3.new(0,5,0)
+    end
+end })
+Tabs.Settings:AddButton({ Title = "Reload UI", Callback = function() Window:Destroy() end })
+
+-- Loops
+RunService.RenderStepped:Connect(function()
+    if AutoFarmEnabled then BulkPlant() end
+end)
+
+LocalPlayer.Idled:Connect(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end)
+
+print("Kernel Hub | Grow A Garden Loaded Succesfully!")
